@@ -2302,6 +2302,8 @@ micro_wake_word:
     gain_factor: 4
   stop_after_detection: false
   models:
+    - model: https://raw.githubusercontent.com/mikhailhimei/home-assistant-voice-pe/dev/models/андромеда.json
+      id: Andromena
     - model: https://raw.githubusercontent.com/mikhailhimei/home-assistant-voice-pe/dev/models/alisa.json
       id: alisa
     - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
