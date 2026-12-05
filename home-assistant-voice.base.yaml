@@ -94,6 +94,9 @@ wifi:
   id: wifi_id
   fast_connect: ${hidden_ssid}
   on_connect:
+    - script.execute:
+        id: log_assist_event
+        message: "Wi-Fi connected"
     - lambda: id(improv_ble_in_progress) = false;
     - script.execute: control_leds
     # Enable/disable Sendspin static adjustment delay if the jack is plugged in or not
@@ -105,6 +108,9 @@ wifi:
         else:
           - sendspin.media_source.disable_static_delay_adjustment:
   on_disconnect:
+    - script.execute:
+        id: log_assist_event
+        message: "Wi-Fi disconnected"
     - script.execute: control_leds
 
 network:
@@ -112,14 +118,25 @@ network:
 
 logger:
   level: DEBUG
+  task_log_buffer_size: 2048
   logs:
     sensor: WARN  # avoids logging debug sensor updates
 
 api:
   id: api_id
   on_client_connected:
+    - logger.log:
+        level: INFO
+        tag: voice_diag
+        format: "API client connected: %s"
+        args: ['client_info.c_str()']
     - script.execute: control_leds
   on_client_disconnected:
+    - logger.log:
+        level: INFO
+        tag: voice_diag
+        format: "API client disconnected: %s"
+        args: ['client_info.c_str()']
     - script.execute: control_leds
   actions:
     - action: reminder_announce
@@ -402,6 +419,11 @@ globals:
 json:
 
 text_sensor:
+  - platform: template
+    name: "Assist diagnostics"
+    id: assist_diagnostics
+    entity_category: diagnostic
+    update_interval: never
   - platform: homeassistant
     id: dialog_alarm_state
     entity_id: ${dialog_alarm_entity}
@@ -644,12 +666,18 @@ binary_sensor:
       number: GPIO0
       inverted: true
     on_press:
+      - script.execute:
+          id: log_assist_event
+          message: "Center button pressed"
       - if:
           condition:
             switch.is_off: disable_buttons
           then:
             - script.execute: control_leds
     on_release:
+      - script.execute:
+          id: log_assist_event
+          message: "Center button released"
       - if:
           condition:
             switch.is_off: disable_buttons
@@ -729,6 +757,9 @@ binary_sensor:
                                                             - not: voice_assistant.is_running
                                                         then:
                                                           # on_listening plays the shared listen.mp3 cue once ready.
+                                                          - script.execute:
+                                                              id: log_assist_event
+                                                              message: "Assist start requested by center button"
                                                           - voice_assistant.start:
       # Double Click: mute the microphone; a single click unmutes it.
       - timing:
@@ -1439,6 +1470,14 @@ event:
       - easter_egg_press
 
 script:
+  - id: log_assist_event
+    parameters:
+      message: string
+    then:
+      - lambda: |-
+          ESP_LOGI("voice_diag", "%s", message.c_str());
+          id(assist_diagnostics).publish_state(std::to_string(millis()) + " ms | " + message);
+
   # Hardware mute always wins; software mute survives hardware toggles and reboot.
   - id: apply_microphone_mute
     mode: restart
@@ -1450,6 +1489,9 @@ script:
             - lambda: |-
                 id(speaker_call_abort)();
                 id(baby_monitor_abort)();
+            - script.execute:
+                id: log_assist_event
+                message: "Microphone muted, stopping Assist and wake word detection"
             - microphone.mute: i2s_mics
             - voice_assistant.stop:
                 id: va
@@ -1466,8 +1508,16 @@ script:
                       condition:
                         lambda: return !id(baby_monitor_active);
                       then:
+                        - script.execute:
+                            id: log_assist_event
+                            message: "Microphone unmuted, requesting wake word detection"
                         - micro_wake_word.start:
                             id: mww
+      - logger.log:
+          level: INFO
+          tag: voice_diag
+          format: "Apply microphone state: hardware_mute=%d software_mute=%d monitor=%d"
+          args: ['id(hardware_mute_switch).state', 'id(software_microphone_muted)', 'id(baby_monitor_active)']
       - lambda: |-
           id(master_mute_switch).publish_state(
               id(software_microphone_muted) || id(hardware_mute_switch).state);
@@ -1980,6 +2030,7 @@ script:
                 announcement: true
       - lambda: |-
           if ( (id(external_media_player).state != media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING ) || priority) {
+            id(log_assist_event).execute("Sound queued: " + sound_file);
             id(external_media_player)
               ->make_call()
               .set_media_url("audio-file://" + sound_file)
@@ -2317,6 +2368,10 @@ micro_wake_word:
       internal: true
   vad:
   on_wake_word_detected:
+    - script.execute:
+        id: log_assist_event
+        message: !lambda |-
+          return "Wake word detected: " + wake_word;
     # If the wake word is detected when the device is muted (Possible with the software mute switch): Do nothing
     - if:
         condition:
@@ -2329,6 +2384,9 @@ micro_wake_word:
               condition:
                 switch.is_on: timer_ringing
               then:
+                - script.execute:
+                    id: log_assist_event
+                    message: "Wake word stopped a ringing alert"
                 - lambda: id(alert_stop_reason) = "voice";
                 - switch.turn_off: timer_ringing
               # Stop voice assistant if running
@@ -2337,7 +2395,10 @@ micro_wake_word:
                     condition:
                       voice_assistant.is_running:
                     then:
-                      voice_assistant.stop:
+                      - script.execute:
+                          id: log_assist_event
+                          message: "Wake word stopped an active Assist run"
+                      - voice_assistant.stop:
                     # Stop any other media player announcement
                     else:
                       - if:
@@ -2345,13 +2406,24 @@ micro_wake_word:
                             media_player.is_announcing:
                               id: external_media_player
                           then:
+                            - script.execute:
+                                id: log_assist_event
+                                message: "Wake word stopped an announcement"
                             - media_player.stop:
                                 announcement: true
                                 id: external_media_player
                           # Start the voice assistant; on_listening plays the ready sound.
                           else:
+                            - script.execute:
+                                id: log_assist_event
+                                message: !lambda |-
+                                  return "Assist start requested by wake word: " + wake_word;
                             - voice_assistant.start:
                                 wake_word: !lambda return wake_word;
+        else:
+          - script.execute:
+              id: log_assist_event
+              message: "Wake word ignored because the microphone is muted or baby monitor is active"
 
 number:
   - platform: template
@@ -2369,7 +2441,9 @@ number:
     on_value:
       - lambda: |-
           // Use the same 0-255 quantization as the model manifest.
-          id(Andromena).set_probability_cutoff(static_cast<uint8_t>(x * 255.0f / 100.0f));
+          const auto cutoff = static_cast<uint8_t>(x * 255.0f / 100.0f);
+          id(Andromena).set_probability_cutoff(cutoff);
+          ESP_LOGI("voice_diag", "Andromeda threshold: %.0f%% (raw cutoff: %u)", x, static_cast<unsigned>(cutoff));
 
 select:
   - platform: template
@@ -2417,11 +2491,17 @@ voice_assistant:
   auto_gain: 0 dbfs
   volume_multiplier: 1
   on_client_connected:
+    - script.execute:
+        id: log_assist_event
+        message: "Home Assistant subscribed to Assist"
     - lambda: id(init_in_progress) = false;
     - script.execute: apply_microphone_mute
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
     - script.execute: control_leds
   on_client_disconnected:
+    - script.execute:
+        id: log_assist_event
+        message: "Home Assistant disconnected from Assist"
     - voice_assistant.stop:
     - if:
         condition:
@@ -2432,6 +2512,10 @@ voice_assistant:
     - lambda: id(voice_assistant_phase) = ${voice_assist_not_ready_phase_id};
     - script.execute: control_leds
   on_error:
+    - script.execute:
+        id: log_assist_event
+        message: !lambda |-
+          return "Assist error: " + code;
     - lambda: id(command_failed) = true;
     # Only set the error phase if the error code is different than duplicate_wake_up_detected or stt-no-text-recognized
     # These two are ignored for a better user experience
@@ -2455,6 +2539,9 @@ voice_assistant:
               sound_file: "error_cloud_expired"
   # When the voice assistant starts: Play a wake up sound, duck audio.
   on_start:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist pipeline started"
     - if:
         condition:
           lambda: return id(baby_monitor_active);
@@ -2471,6 +2558,9 @@ voice_assistant:
         decibel_reduction: 20  # Number of dB quieter; higher implies more quiet, 0 implies full volume
         duration: 0.0s         # The duration of the transition (default is no transition)
   on_listening:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist opened command listening"
     - if:
         condition:
           switch.is_on: wake_sound
@@ -2491,9 +2581,15 @@ voice_assistant:
     - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
     - script.execute: control_leds
   on_stt_vad_start:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist detected speech in the command"
     - lambda: id(voice_assistant_phase) = ${voice_assist_listening_for_command_phase_id};
     - script.execute: control_leds
   on_stt_vad_end:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist stopped capturing speech"
     - lambda: id(voice_assistant_phase) = ${voice_assist_thinking_phase_id};
     - script.execute: control_leds
   on_intent_progress:
@@ -2508,8 +2604,14 @@ voice_assistant:
           # Start a script that would potentially enable the stop word if the response is longer than a second
           - script.execute: activate_stop_word_once
   on_intent_end:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist conversation agent returned a result"
     - lambda: id(command_processed) = true;
   on_tts_start:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist started preparing a spoken reply"
     - lambda: |-
         if (x.find_first_not_of(" \t\r\n") != std::string::npos) {
           id(response_has_speech) = true;
@@ -2523,8 +2625,15 @@ voice_assistant:
           - script.execute: control_leds
           # Start a script that would potentially enable the stop word if the response is longer than a second
           - script.execute: activate_stop_word_once
+  on_tts_end:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist spoken reply is ready"
   # When the voice assistant ends ...
   on_end:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist pipeline ended"
     - wait_until:
         not:
           voice_assistant.is_running:
@@ -2544,6 +2653,9 @@ voice_assistant:
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
     - script.execute: control_leds
   on_timer_finished:
+    - script.execute:
+        id: log_assist_event
+        message: "Assist timer finished"
     - switch.turn_on: timer_ringing
   on_timer_started:
     - script.execute: control_leds
