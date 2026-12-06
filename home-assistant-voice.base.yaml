@@ -665,9 +665,6 @@ binary_sensor:
     pin:
       number: GPIO0
       inverted: true
-    # Ignore short GPIO glitches before recognizing clicks.
-    filters:
-      - delayed_on_off: 25ms
     on_press:
       - script.execute:
           id: log_assist_event
