@@ -302,6 +302,28 @@ data:
 
 ## Запись журнала Voice PE в файл
 
+### Автоматическая запись в Home Assistant
+
+Скопируйте папку `custom_components/voice_pe_logger` из этого репозитория
+в `/config/custom_components/`. На одном уровне должны лежать
+`/config/custom_components/voice_pe_logger/__init__.py` и `manifest.json`.
+
+В `configuration.yaml` добавьте:
+
+```yaml
+voice_pe_logger:
+  device: home-assistant-voice-0ab77d
+```
+
+Укажите имя устройства ESPHome или его адрес, указанный при добавлении
+в интеграцию ESPHome. Перезапустите Home Assistant. Интеграция использует
+действующие параметры подключения из Home Assistant и дописывает все
+полученные сообщения колонки в **`/config/voice-pe.log`**. Запись возобновляется
+после переподключения. Файл открывается через редактор файлов Home Assistant.
+Журнал сохраняется в одном файле без ротации.
+
+### Запись с другого компьютера
+
 Запустите сборщик на компьютере в одной сети с колонкой. Для запуска нужен
 [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
